@@ -1,6 +1,7 @@
 import { AlertCircle, ArrowRight, Gauge, Lightbulb, RefreshCw, Target, TrendingDown } from 'lucide-react';
 import { motion, useReducedMotion } from 'motion/react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import ProgressSection from '../components/dashboard/ProgressSection';
 import Button from '../components/ui/Button';
 import ScoreRing from '../components/ui/ScoreRing';
 import { USER_ID } from '../config';
@@ -93,8 +94,10 @@ export default function Dashboard() {
   const [dashboardData, setDashboardData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  const [refreshKey, setRefreshKey] = useState(0);
 
   const load = useCallback(async () => {
+    setRefreshKey((k) => k + 1);
     setLoading(true);
     setError(null);
     try {
@@ -161,6 +164,11 @@ export default function Dashboard() {
         </Button>
       </header>
 
+      <div className="mb-12">
+        <ProgressSection refreshKey={refreshKey} />
+      </div>
+
+      <h2 className="mb-6 font-display text-2xl font-semibold text-white">Skills and recommendations</h2>
       {loading ? (
         <div role="status" aria-label="Loading recommendations">
           <LoadingGrid />

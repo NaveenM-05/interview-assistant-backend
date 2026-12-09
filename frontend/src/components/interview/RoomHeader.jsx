@@ -1,10 +1,11 @@
 import { RotateCcw } from 'lucide-react';
 import Button from '../ui/Button';
 import StatusPill from '../ui/StatusPill';
+import VoicePicker from './VoicePicker';
 
 const wsTone = { Connected: 'good', Connecting: 'warn' };
 
-export default function RoomHeader({ session, wsStatus, isRecording, onNewInterview }) {
+export default function RoomHeader({ session, wsStatus, isRecording, onNewInterview, voice }) {
   const isBehavioral = session.interviewType === 'BEHAVIORAL';
   return (
     <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
@@ -24,6 +25,9 @@ export default function RoomHeader({ session, wsStatus, isRecording, onNewInterv
       </div>
 
       <div className="flex flex-wrap items-center gap-2">
+        {voice && (
+          <VoicePicker voices={voice.voices} voice={voice.voice} onChoose={voice.chooseVoice} isNatural={voice.isNatural} />
+        )}
         {isRecording && (
           <StatusPill tone="live" pulse className="border-rose-500/40 text-rose-200">
             Recording

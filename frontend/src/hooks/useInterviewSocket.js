@@ -25,6 +25,10 @@ function parsePayload(data) {
         optimalCodeSnippet: optimalCode,
         validation: data.validation,
         rubric: data.rubric,
+        tests: data.validation?.tests || null,
+        consistency: data.validation?.consistency || null,
+        explanationScore: data.validation?.explanation_score,
+        scoringNotes: data.validation?.scoring_notes || [],
       }
     : null;
 
@@ -39,7 +43,13 @@ function parsePayload(data) {
     timestamp: now(),
   };
 
-  return { optimalCode, evaluation, message, spokenText: data.teacher_feedback || data.barge_in_prompt };
+  // spoken_text is the feedback without the score breakdown list, which is better read than heard.
+  return {
+    optimalCode,
+    evaluation,
+    message,
+    spokenText: data.spoken_text || data.teacher_feedback || data.barge_in_prompt,
+  };
 }
 
 /**

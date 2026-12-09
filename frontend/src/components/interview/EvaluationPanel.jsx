@@ -1,11 +1,48 @@
-import { BookOpenCheck, CheckCircle2, LayoutDashboard, MessageSquareQuote, XCircle } from 'lucide-react';
+import { BookOpenCheck, CheckCircle2, CircleHelp, LayoutDashboard, MessageSquareQuote, XCircle } from 'lucide-react';
 import { motion, useReducedMotion } from 'motion/react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { STAR_PARTS, toPercent } from '../../lib/topics';
 import Button from '../ui/Button';
 import ScoreRing from '../ui/ScoreRing';
-import { markdownComponents } from './MessageBubble';
+import { markdownComponents } from './markdownComponents';
+
+// Pills summarising the grounded score: hidden tests, explanation, explanation-vs-code check.
+function DsaBreakdown({ evaluation }) {
+  const { tests, consistency, explanationScore } = evaluation;
+  const items = [];
+  if (tests?.status === 'unsupported') {
+    items.push({ key: 'tests', tone: 'warn', text: 'No hidden tests for this language' });
+  } else if (tests && tests.total) {
+    const ok = tests.passed === tests.total;
+    items.push({ key: 'tests', tone: ok ? 'good' : tests.passed ? 'warn' : 'bad', text: `Tests ${tests.passed}/${tests.total} passed` });
+  } else if (tests?.status === 'no_code') {
+    items.push({ key: 'tests', tone: 'bad', text: 'Tests not run (no code)' });
+  }
+  if (typeof explanationScore === 'number') {
+    const pct = toPercent(explanationScore);
+    items.push({ key: 'expl', tone: pct >= 80 ? 'good' : pct >= 40 ? 'warn' : 'bad', text: `Explanation ${pct}%` });
+  }
+  if (consistency?.value === 'yes') items.push({ key: 'match', tone: 'good', text: 'Explanation matches code' });
+  if (consistency?.value === 'no') items.push({ key: 'match', tone: 'bad', text: 'Explanation doesn’t match code' });
+  if (!items.length) return null;
+
+  const tones = { good: 'bg-good/15 text-good', warn: 'bg-warn/15 text-warn', bad: 'bg-bad/15 text-bad' };
+  const icons = { good: CheckCircle2, warn: CircleHelp, bad: XCircle };
+  return (
+    <ul className="mt-4 flex flex-wrap gap-2" aria-label="Score breakdown">
+      {items.map(({ key, tone, text }) => {
+        const Icon = icons[tone];
+        return (
+          <li key={key} className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold ${tones[tone]}`}>
+            <Icon size={14} aria-hidden="true" />
+            {text}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
 
 export default function EvaluationPanel({ evaluation, isBehavioral, topic }) {
   const reduce = useReducedMotion();
@@ -28,6 +65,7 @@ export default function EvaluationPanel({ evaluation, isBehavioral, topic }) {
           <p className="mt-1 text-sm text-soft">
             Saved to your feedback dashboard under <span className="font-semibold text-white">{topic}</span>.
           </p>
+          {!isBehavioral && <DsaBreakdown evaluation={evaluation} />}
           {isBehavioral && validation && (
             <ul className="mt-4 flex flex-wrap gap-2" aria-label="STAR checklist">
               {STAR_PARTS.map(({ key, label }) => {

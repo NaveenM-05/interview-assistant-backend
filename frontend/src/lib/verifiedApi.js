@@ -14,7 +14,7 @@ async function request(path, { timeoutMs = 60_000, ...options } = {}) {
     throw new Error(`Couldn’t reach the server at ${API_URL}. Check that the backend is running.`, { cause: err });
   }
   if (!response.ok) {
-    let detail = '';
+    let detail;
     try {
       detail = (await response.json())?.detail;
     } catch {

@@ -1,9 +1,10 @@
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Depends, HTTPException
+from fastapi import BackgroundTasks, FastAPI, WebSocket, WebSocketDisconnect, Depends, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 import asyncio
+import os
 import time
 import json
 import uuid
@@ -25,7 +26,6 @@ from llm_parser import (
     stream_interviewer_turn,
     extract_interviewer_metrics,
     stream_teacher_evaluation,
-    extract_teacher_metrics,
 )
 from validator import (
     VALID_DSA_TOPICS,
@@ -33,19 +33,25 @@ from validator import (
     validate_dsa_answer,
     validate_behavioral_answer,
     validate_dynamic_turn,
-    validate_final_evaluation,
 )
 from recommendation_service import get_user_recommendations
 from verified_router import router as verified_router  # Verified warm-up
+from practice_router import router as practice_router, build_suite_for_session  # hidden tests + progress
+import code_runner
+import grounded_eval
+import practice_store
 
 # Ensure all tables (including dynamic_sessions and message_history) exist
 Base.metadata.create_all(bind=engine)
 
 app = FastAPI(title="Interview Assistant API")
 
+# CORS_ORIGINS: comma-separated list of allowed frontend URLs (default: any origin).
+CORS_ORIGINS = [o.strip() for o in os.getenv("CORS_ORIGINS", "*").split(",") if o.strip()]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=CORS_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -53,6 +59,14 @@ app.add_middleware(
 
 # Verified warm-up (rubric-graded explanation before coding); see VERIFIED_WARMUP.md
 app.include_router(verified_router)
+# Hidden test cases for generated questions, and the progress dashboard
+app.include_router(practice_router)
+
+
+@app.get("/health")
+def health():
+    """Used by the hosting platform to check the server is up."""
+    return {"status": "ok"}
 
 
 class GenerateQuestionRequest(BaseModel):
@@ -69,6 +83,7 @@ class GenerateQuestionRequest(BaseModel):
 @app.post("/generate_question")
 def create_dynamic_question(
     payload: GenerateQuestionRequest,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
 ):
     topic = payload.topic.strip()
@@ -109,6 +124,20 @@ def create_dynamic_question(
     db.add(history)
     db.commit()
     db.refresh(dynamic_session)
+
+    # DSA: generate and verify hidden test cases after the response is sent,
+    # so the question appears as fast as before.
+    if interview_type != "BEHAVIORAL":
+        try:
+            practice_store.mark_suite_pending(new_session_id)
+            background_tasks.add_task(
+                build_suite_for_session,
+                new_session_id,
+                dynamic_session.generated_question,
+                dynamic_session.optimal_solution_text,
+            )
+        except Exception as err:
+            print(f"Could not schedule test generation: {err}")
 
     return {
         "session_id": dynamic_session.session_id,
@@ -208,6 +237,8 @@ async def interview_websocket(
             action = request_data.get("action")
             user_id = request_data.get("user_id", "test_user_123")
             code_payload = request_data.get("code") or ""
+            language = code_runner.normalise_language(request_data.get("language"))
+            language_name = code_runner.LANGUAGE_NAMES[language]
 
             with SessionLocal() as db:
                 # Fetch DynamicSession and past MessageHistory from the database if present
@@ -267,11 +298,44 @@ async def interview_websocket(
                                     "role": "user",
                                     "content": final_transcript,
                                     "code": code_payload,
+                                    "language": language_name,
                                 }
                             )
 
+                        is_behavioral_session = (
+                            dynamic_session.optimal_paradigm or ""
+                        ).upper() == "BEHAVIORAL"
+
+                        # Run the code on the hidden test cases first, so the
+                        # teacher feedback can mention the results.
+                        test_report = None
+                        if not is_behavioral_session:
+                            try:
+                                suite_status, suite = await asyncio.to_thread(
+                                    practice_store.load_suite, session_id
+                                )
+                                if suite_status == "ready" and suite:
+                                    test_report = await asyncio.to_thread(
+                                        code_runner.run_tests, code_payload, suite,
+                                        None, False, language,
+                                    )
+                            except Exception as err:
+                                print(f"Hidden tests could not run: {err}")
+                        tests_summary = (
+                            code_runner.summary_line(test_report) if test_report else ""
+                        )
+
                         t_llm_start = time.perf_counter()
-                        streamed_feedback, teacher_metrics = await asyncio.gather(
+                        if is_behavioral_session:
+                            metrics_coro = grounded_eval.extract_star(
+                                dynamic_session, chat_messages
+                            )
+                        else:
+                            metrics_coro = grounded_eval.extract_dsa(
+                                dynamic_session, chat_messages, code_payload, tests_summary,
+                                language=language_name,
+                            )
+                        streamed_feedback, grounded_metrics = await asyncio.gather(
                             _stream_chunks(
                                 stream_teacher_evaluation(
                                     question_text=dynamic_session.generated_question,
@@ -281,46 +345,52 @@ async def interview_websocket(
                                     optimal_solution_text=dynamic_session.optimal_solution_text,
                                     chat_history=chat_messages,
                                     code=code_payload,
+                                    extra_context=(
+                                        f"The candidate's code is written in {language_name}. "
+                                        + tests_summary
+                                    ).strip(),
                                 )
                             ),
-                            _with_timeout(
-                                extract_teacher_metrics(
-                                    question_text=dynamic_session.generated_question,
-                                    optimal_paradigm=dynamic_session.optimal_paradigm,
-                                    optimal_time=dynamic_session.optimal_time,
-                                    optimal_space=dynamic_session.optimal_space,
-                                    optimal_solution_text=dynamic_session.optimal_solution_text,
-                                    chat_history=chat_messages,
-                                    code=code_payload,
-                                ),
-                                {
-                                    "score": 0,
-                                    "paradigm": "None",
-                                    "algorithmic_paradigm": "None",
-                                    "time_complexity": "None",
-                                    "space_complexity": "None",
-                                    "paradigm_correct": False,
-                                    "time_complexity_correct": False,
-                                    "space_complexity_correct": False,
-                                    "optimal_code_snippet": "",
-                                },
-                            ),
+                            metrics_coro,
                         )
                         t_llm_end = time.perf_counter()
 
-                        teacher_output = {
-                            **teacher_metrics,
-                            "teacher_feedback": streamed_feedback
-                            or teacher_metrics.get("teacher_feedback")
-                            or "Session concluded. Review the optimal solution below.",
-                        }
-
+                        # Deterministic, evidence-grounded score (see grounded_eval.py)
                         t_val_start = time.perf_counter()
-                        validation_result = validate_final_evaluation(
-                            teacher_output,
-                            dynamic_session,
-                        )
+                        if is_behavioral_session:
+                            graded = grounded_eval.score_star(grounded_metrics, chat_messages)
+                            notes = grounded_eval.star_notes(graded)
+                        else:
+                            graded = grounded_eval.score_dsa(
+                                grounded_metrics, dynamic_session, chat_messages,
+                                code_payload, test_report,
+                            )
+                            notes = grounded_eval.dsa_notes(graded, test_report)
                         t_val_end = time.perf_counter()
+
+                        feedback_text = (
+                            streamed_feedback
+                            or "Session concluded. Review the optimal solution below."
+                        )
+                        teacher_output = {**grounded_metrics, "teacher_feedback": feedback_text}
+                        validation_result = {
+                            **graded,
+                            "teacher_feedback": feedback_text
+                            + "\n\n"
+                            + grounded_eval.notes_markdown(notes, graded["score"]),
+                            "scoring_notes": notes,
+                            "tests": test_report,
+                            "optimal_solution_text": dynamic_session.optimal_solution_text,
+                            "optimal_code_snippet": (
+                                ""
+                                if is_behavioral_session
+                                else (grounded_metrics.get("optimal_code_snippet") or "")
+                            ),
+                        }
+                        spoken_text = (
+                            f"{feedback_text} Your final score is "
+                            f"{round(graded['score'] * 100)} percent."
+                        )
 
                         # Save final score to PerformanceRecord for the dashboard
                         performance_record = PerformanceRecord(
@@ -338,6 +408,28 @@ async def interview_websocket(
                         db.add(performance_record)
                         db.commit()
                         db.refresh(performance_record)
+
+                        # Save the finished interview for the progress dashboard (best effort)
+                        try:
+                            await asyncio.to_thread(
+                                practice_store.save_result,
+                                {
+                                    "user_id": user_id,
+                                    "session_id": session_id,
+                                    "interview_type": "BEHAVIORAL" if is_behavioral_session else "DSA",
+                                    "topic": dynamic_session.topic,
+                                    "difficulty": dynamic_session.difficulty,
+                                    "score": validation_result["score"],
+                                    "tests_passed": (test_report or {}).get("passed")
+                                    if (test_report or {}).get("status") != "unsupported" else None,
+                                    "tests_total": (test_report or {}).get("total")
+                                    if (test_report or {}).get("status") != "unsupported" else None,
+                                    "explanation_score": graded.get("explanation_score"),
+                                    "consistent": (graded.get("consistency") or {}).get("value"),
+                                },
+                            )
+                        except Exception as err:
+                            print(f"Could not save interview result: {err}")
 
                         teacher_prompt = validation_result["teacher_feedback"]
                         optimal_code_snippet = validation_result.get(
@@ -373,6 +465,7 @@ async def interview_websocket(
                             "is_final": True,
                             "barge_in_prompt": teacher_prompt,
                             "teacher_feedback": teacher_prompt,
+                            "spoken_text": spoken_text,
                             "optimal_solution_text": dynamic_session.optimal_solution_text,
                             "optimal_code_snippet": optimal_code_snippet,
                             "raw_extraction": teacher_output,
@@ -412,20 +505,18 @@ async def interview_websocket(
                         )
                         continue
 
-                    t_llm_start = time.perf_counter()
-                    streamed_followup, turn_metrics = await asyncio.gather(
-                        _stream_chunks(
-                            stream_interviewer_turn(
-                                question_text=dynamic_session.generated_question,
-                                optimal_paradigm=dynamic_session.optimal_paradigm,
-                                optimal_time=dynamic_session.optimal_time,
-                                optimal_space=dynamic_session.optimal_space,
-                                chat_history=chat_messages,
-                                latest_transcript=text_payload,
-                                code=code_payload,
-                            )
-                        ),
-                        _with_timeout(
+                    turn_is_behavioral = (
+                        dynamic_session.optimal_paradigm or ""
+                    ).upper() == "BEHAVIORAL"
+                    if turn_is_behavioral:
+                        # Same grounded STAR check as the final evaluation, so the
+                        # checklist shown during the interview agrees with the final score.
+                        turn_metrics_coro = grounded_eval.extract_star(
+                            dynamic_session,
+                            chat_messages + [{"role": "user", "content": text_payload}],
+                        )
+                    else:
+                        turn_metrics_coro = _with_timeout(
                             extract_interviewer_metrics(
                                 question_text=dynamic_session.generated_question,
                                 optimal_paradigm=dynamic_session.optimal_paradigm,
@@ -442,7 +533,22 @@ async def interview_websocket(
                                 "time_complexity": "None",
                                 "space_complexity": "None",
                             },
+                        )
+
+                    t_llm_start = time.perf_counter()
+                    streamed_followup, turn_metrics = await asyncio.gather(
+                        _stream_chunks(
+                            stream_interviewer_turn(
+                                question_text=dynamic_session.generated_question,
+                                optimal_paradigm=dynamic_session.optimal_paradigm,
+                                optimal_time=dynamic_session.optimal_time,
+                                optimal_space=dynamic_session.optimal_space,
+                                chat_history=chat_messages,
+                                latest_transcript=text_payload,
+                                code=code_payload,
+                            )
                         ),
+                        turn_metrics_coro,
                     )
                     t_llm_end = time.perf_counter()
 
@@ -452,10 +558,22 @@ async def interview_websocket(
                     }
 
                     t_val_start = time.perf_counter()
-                    validation_result = validate_dynamic_turn(
-                        interviewer_output,
-                        dynamic_session,
-                    )
+                    if turn_is_behavioral:
+                        star_turn = grounded_eval.score_star(
+                            turn_metrics,
+                            chat_messages + [{"role": "user", "content": text_payload}],
+                        )
+                        validation_result = {
+                            **star_turn,
+                            "is_optimal": not star_turn["missing_components"],
+                            "followup_question": streamed_followup
+                            or "Can you tell me more about what you did and what happened as a result?",
+                        }
+                    else:
+                        validation_result = validate_dynamic_turn(
+                            interviewer_output,
+                            dynamic_session,
+                        )
                     t_val_end = time.perf_counter()
 
                     followup_question = validation_result["followup_question"]
@@ -493,6 +611,7 @@ async def interview_websocket(
                             "role": "user",
                             "content": text_payload,
                             "code": code_payload,
+                            "language": language_name,
                         }
                     )
                     chat_messages.append(

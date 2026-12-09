@@ -1,7 +1,7 @@
 import { Sparkles } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { markdownComponents } from './MessageBubble';
+import { markdownComponents } from './markdownComponents';
 
 export default function QuestionCard({ question, isBehavioral }) {
   return (

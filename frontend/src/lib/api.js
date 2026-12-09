@@ -45,3 +45,44 @@ export async function getRecommendations(userId) {
   const data = await getDashboardData(userId);
   return data.recommendations || [];
 }
+
+// ---- Hidden tests and progress (backend: practice_router.py) ----
+
+async function requestWithDetail(path, options = {}) {
+  let response;
+  try {
+    response = await fetch(`${API_URL}${path}`, { ...options, signal: AbortSignal.timeout(TIMEOUT_MS) });
+  } catch (err) {
+    throw new Error(`Couldn’t reach the server at ${API_URL}. Check that the backend is running.`, { cause: err });
+  }
+  if (!response.ok) {
+    const body = await response.json().catch(() => null);
+    const detail = typeof body?.detail === 'string' ? body.detail : '';
+    throw new Error(detail || `The server returned an error (HTTP ${response.status}).`);
+  }
+  return response.json();
+}
+
+// GET /api/tests/{sessionId} → { status: 'pending'|'ready'|'unavailable'|'none', signature, examples, hidden_count, notes }
+export function getTestSuite(sessionId) {
+  return requestWithDetail(`/api/tests/${encodeURIComponent(sessionId)}`, { cache: 'no-store' });
+}
+
+// POST /api/tests/{sessionId}/run → { status, passed, total, hidden_passed, hidden_total, error, results }
+export function runTests(sessionId, code, language = 'python') {
+  return requestWithDetail(`/api/tests/${encodeURIComponent(sessionId)}/run`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ code, language }),
+  });
+}
+
+// GET /api/languages → { python: { name, tests: true }, javascript: {...}, java: {...}, cpp: {...} }
+export function getLanguages() {
+  return requestWithDetail('/api/languages', { cache: 'no-store' });
+}
+
+// GET /api/progress/{userId} → { totals, timeline, topics, weakest, next_step, threshold }
+export function getProgress(userId) {
+  return requestWithDetail(`/api/progress/${encodeURIComponent(userId)}`, { cache: 'no-store' });
+}

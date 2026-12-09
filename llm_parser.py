@@ -530,6 +530,10 @@ async def stream_interviewer_turn(
 
         Instructions:
         Evaluate the candidate's cumulative responses so far for the 4 STAR components (Situation, Task, Action, Result).
+        Use these definitions (the final score uses the same ones):
+        - Task: what the candidate PERSONALLY was responsible for ("I was responsible for...", "my job was..."). What the team or project needed belongs to the Situation.
+        - Action: concrete steps they took. "I worked hard" or "I managed my time" is not enough.
+        - Result: what actually happened because of the actions, ideally with a number. A purpose ("so the app stays stable") or a verdict ("it went fine") is not a result.
         - If ANY of S, T, A, or R are missing or vague, respond directly to the candidate with a concise, probing follow-up question asking specifically for the missing component.
         - If all 4 STAR components have been clearly provided, acknowledge their complete STAR story and invite them to click "Finalize and evaluate".
         Respond ONLY with your plain-text spoken interviewer reply (no JSON, no markdown code blocks).
@@ -718,9 +722,11 @@ async def stream_teacher_evaluation(
     optimal_solution_text: str,
     chat_history: list,
     code: str = "",
+    extra_context: str = "",
 ):
     """
     Streams the Teacher's constructive feedback in plain text using gemini-3.1-pro-preview.
+    extra_context: optional facts to mention (e.g. the hidden test results).
     """
     if (optimal_paradigm or "").strip().upper() == "BEHAVIORAL":
         prompt = f"""
@@ -731,6 +737,7 @@ async def stream_teacher_evaluation(
         Full Interview Transcript History: {json.dumps(chat_history, indent=2)}
 
         Provide constructive, encouraging plain-text teacher feedback highlighting which STAR components (Situation, Task, Action, Result) were strong, which were missing or could be sharpened, and how to make their story more impactful.
+        Do not state a numeric score; it is calculated separately.
         Respond ONLY with plain text (no JSON).
         """
     else:
@@ -745,8 +752,11 @@ async def stream_teacher_evaluation(
         ```
         {code}
         ```
+        {f"Context (mention the test results if any): {extra_context}" if extra_context else ""}
 
         Provide constructive plain-text teacher feedback summarizing what the candidate did well, any bugs or inefficiencies in their code, and how the optimal solution achieves {optimal_time} time and {optimal_space} space.
+        If the candidate's spoken explanation describes a different problem or algorithm than their code, say so clearly.
+        Do not state a numeric score; it is calculated separately.
         Respond ONLY with plain text (no JSON).
         """
 

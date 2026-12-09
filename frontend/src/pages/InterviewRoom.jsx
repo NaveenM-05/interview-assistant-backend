@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { Navigate, useNavigate } from 'react-router-dom';
 import ChatPanel from '../components/interview/ChatPanel';
 import CodePanel from '../components/interview/CodePanel';
@@ -9,6 +9,8 @@ import { USER_ID } from '../config';
 import { useSession } from '../context/session';
 import { useInterviewSocket } from '../hooks/useInterviewSocket';
 import { useSpeechInput } from '../hooks/useSpeechInput';
+import { useTestSuite } from '../hooks/useTestSuite';
+import { starterFor } from '../lib/languages';
 import { useVoice } from '../hooks/useVoice';
 
 export default function InterviewRoom() {
@@ -30,6 +32,19 @@ function Room({ session }) {
   const [code, setCode] = useState(session.code);
   const codeRef = useRef(session.code);
   const [sendError, setSendError] = useState(null);
+  // Hidden test cases (DSA only): built by the backend in the background.
+  const tests = useTestSuite(session.sessionId, !isBehavioral);
+  const [language, setLanguage] = useState('python');
+  const starter = starterFor(language, tests.suite, session.code);
+  const starterForLanguage = (lang) => starterFor(lang, tests.suite, session.code);
+  const handleCodeChange = useCallback((value) => {
+    codeRef.current = value;
+  }, []);
+  const runTests = () => tests.runTests(codeRef.current ?? code, language);
+  const changeLanguage = (lang) => {
+    setLanguage(lang);
+    tests.clearRun();
+  };
 
   const error = sendError || speech.error;
 
@@ -53,6 +68,7 @@ function Room({ session }) {
       topic,
       transcript: trimmed,
       code: isBehavioral ? '' : currentCode,
+      language,
       user_id: USER_ID,
     });
     if (err) {
@@ -72,6 +88,7 @@ function Room({ session }) {
       interview_type: interviewType,
       transcript: raw,
       code: isBehavioral ? '' : currentCode,
+      language,
       user_id: USER_ID,
     });
     if (err) {
@@ -98,6 +115,7 @@ function Room({ session }) {
         wsStatus={socket.status}
         isRecording={speech.isRecording}
         onNewInterview={newInterview}
+        voice={voice}
       />
 
       <div className={isBehavioral ? 'mx-auto max-w-3xl space-y-6' : 'space-y-6'}>
@@ -120,10 +138,21 @@ function Room({ session }) {
           {!isBehavioral && (
             <CodePanel
               code={code}
-              codeRef={codeRef}
+              initialCode={session.code}
+              onCodeChange={handleCodeChange}
               onChange={setCode}
               optimalCode={socket.optimalCode}
               onBackToEditor={socket.clearOptimalCode}
+              starter={starter}
+              starterFor={starterForLanguage}
+              language={language}
+              onLanguageChange={changeLanguage}
+              canRunTests={Boolean(tests.runnable[language])}
+              suite={tests.suite}
+              testRun={tests.run}
+              isRunningTests={tests.isRunning}
+              testRunError={tests.runError}
+              onRunTests={runTests}
             />
           )}
         </div>
